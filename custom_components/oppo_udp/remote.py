@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from typing import Any, Iterable
 
 from homeassistant.components.remote import (
     ATTR_DELAY_SECS,
@@ -10,7 +11,9 @@ from homeassistant.components.remote import (
     RemoteEntity,
 )
 from homeassistant.const import CONF_HOST
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from oppoudpsdk import EVENT_DEVICE_STATE_UPDATED
 from oppoudpsdk import PowerStatus, OppoRemoteCode, OppoClient, OppoDevice
@@ -22,7 +25,11 @@ _LOGGER = logging.getLogger(__name__)
 
 PARALLEL_UPDATES = 0
 
-async def async_setup_entry(hass, config_entry, async_add_entities):
+async def async_setup_entry(
+    hass: HomeAssistant,
+    config_entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
     """Load Oppo UDP remote based on a config entry."""
     host = config_entry.data[CONF_HOST]
     manager = hass.data[DOMAIN][config_entry.entry_id]
@@ -41,7 +48,7 @@ class OppoUdpRemote(OppoUdpEntity, RemoteEntity):
         self.schedule_update_ha_state()    
 
     @property
-    def is_on(self):
+    def is_on(self) -> bool:
         """Return true if device is on."""
         if self.device:
             return self.device.power_status == PowerStatus.ON
@@ -52,32 +59,45 @@ class OppoUdpRemote(OppoUdpEntity, RemoteEntity):
         """No polling needed for Oppo UDP."""
         return False
 
-    async def async_turn_on(self, **kwargs):
+    async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the device on."""
         if not self.device:
-            _LOGGER.error("Unable to send commands, not connected to %s", self._host)
+            _LOGGER.warning("Cannot turn on: device not connected to %s", self._host)
             return
 
-        await self.device.async_send_command(OppoRemoteCode.PON)
+        try:
+            await self.device.async_send_command(OppoRemoteCode.PON)
+        except Exception as err:
+            _LOGGER.error(f"Failed to turn on device: {err}")
+            raise
 
-    async def async_turn_off(self, **kwargs):
+    async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the device off."""
         if not self.device:
-            _LOGGER.error("Unable to send commands, not connected to %s", self._host)
+            _LOGGER.warning("Cannot turn off: device not connected to %s", self._host)
             return
 
-        await self.device.async_send_command(OppoRemoteCode.POF)
+        try:
+            await self.device.async_send_command(OppoRemoteCode.POF)
+        except Exception as err:
+            _LOGGER.error(f"Failed to turn off device: {err}")
+            raise
 
-    async def async_send_command(self, command, **kwargs):
+    async def async_send_command(self, command: Iterable[str], **kwargs: Any) -> None:
         """Send a command to one device."""
-        num_repeats = kwargs[ATTR_NUM_REPEATS]
+        if not self.device:
+            _LOGGER.warning("Cannot send commands: device not connected to %s", self._host)
+            return
+
+        num_repeats = kwargs.get(ATTR_NUM_REPEATS, 1)
         delay = kwargs.get(ATTR_DELAY_SECS, DEFAULT_DELAY_SECS)
 
-        if not self.device:
-            _LOGGER.error("Unable to send commands, not connected to %s", self._host)
-            return
-
-        for _ in range(num_repeats):
-            for single_command in command:
-                await self.device.async_send_command(single_command)
-                await asyncio.sleep(delay)
+        try:
+            for _ in range(num_repeats):
+                for single_command in command:
+                    await self.device.async_send_command(single_command)
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+        except Exception as err:
+            _LOGGER.error(f"Failed to send command: {err}")
+            raise

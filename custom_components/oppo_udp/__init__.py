@@ -16,6 +16,8 @@ CONFIG_SCHEMA = cv.deprecated(DOMAIN)
 _LOGGER = logging.getLogger(__name__)
 
 async def async_setup(hass: HomeAssistant, config: dict):
+    """Set up the Oppo UDP component from YAML configuration."""
+    # YAML configuration is deprecated, use config flow instead
     return True
     
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):

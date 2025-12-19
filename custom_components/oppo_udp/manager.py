@@ -1,7 +1,6 @@
 """Connection manager Oppo UDP-20x integration."""
 
 import asyncio
-import async_timeout
 import logging
 from typing import Optional
 
@@ -69,8 +68,8 @@ class OppoUdpManager:
             await self._get_client()
             self.hass.loop.create_task(self.client.async_run_client())
             _LOGGER.debug('Client running')
-        except:
-            _LOGGER.debug('Could not start the client')
+        except Exception as err:
+            _LOGGER.error(f'Could not start the client: {err}')
             self._client = None
             raise
 
@@ -87,16 +86,14 @@ class OppoUdpManager:
         _LOGGER.info(f"attempting to reconnect to oppo_udp service (attempt {self._retry_count})")
         
         try:
-            with async_timeout.timeout(ASYNC_TIMEOUT):
+            async with asyncio.timeout(ASYNC_TIMEOUT):
                 await self.async_start_client()
-        except Exception as err:
-            _LOGGER.warn(f"could not reconnect: {err}, will retry in {self._get_retry_delay()} seconds")
+        except asyncio.TimeoutError:
+            _LOGGER.warning(f"reconnect timeout after {ASYNC_TIMEOUT}s, will retry in {self._get_retry_delay()} seconds")
             self.hass.loop.call_later(self._get_retry_delay(), self.reconnect)
-            #_LOGGER.debug("forcing a state refresh while disconnected")
-            #try:
-            #    await self._refresh_ha_state()
-            #except Exception as err:
-            #    _LOGGER.debug(f"error refreshing state: {err}")
+        except Exception as err:
+            _LOGGER.warning(f"could not reconnect: {err}, will retry in {self._get_retry_delay()} seconds")
+            self.hass.loop.call_later(self._get_retry_delay(), self.reconnect)
 
     async def disconnect(self) -> None:
         """Disconnect from the device"""
@@ -106,8 +103,8 @@ class OppoUdpManager:
                 self._client.clear_event_handlers()
                 await self._client.disconnect()
                 self._client = None
-        except:
-            _LOGGER.exception("An error occurred while disconnecting")
+        except Exception as err:
+            _LOGGER.error(f"An error occurred while disconnecting: {err}")
 
     async def on_device_state_updated(self, device: OppoDevice):        
         pass
@@ -146,7 +143,7 @@ class OppoUdpManager:
                 self._client.clear_event_handlers()
                 await self._client.disconnect()
             except Exception as err:
-                _LOGGER.warn(f'exception while disconnecting client {err}')
+                _LOGGER.warning(f'exception while disconnecting client: {err}')
             finally:
                 self._reset_initialization()
         

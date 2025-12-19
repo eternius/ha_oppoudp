@@ -14,11 +14,7 @@ from homeassistant.components.media_player.const import (
     RepeatMode,
 )
 
-from homeassistant.const import (
-    CONF_HOST,
-    STATE_PAUSED,
-    STATE_PLAYING,
-)
+from homeassistant.const import CONF_HOST
 from homeassistant.core import callback
 import homeassistant.util.dt as dt_util
 
@@ -26,13 +22,52 @@ from oppoudpsdk import EVENT_DEVICE_STATE_UPDATED, EVENT_DISC_ID_CHANGED
 from oppoudpsdk import OppoClient, OppoDevice, OppoPlaybackStatus, OppoRemoteCode
 from oppoudpsdk import SetInputSource, SetRepeatMode, SetSearchMode
 from oppoudpsdk import DiscType, PlayStatus, RepeatMode as OppoRepeatMode, PowerStatus
-from oppoudpsdk.const import *
 
 from .entity import OppoUdpEntity
-from .const import DOMAIN
+from .const import (
+    DOMAIN,
+    ATTR_DEVICE_HDMI_MODE,
+    ATTR_DEVICE_HDR_SETTING,
+    ATTR_DEVICE_ZOOM_MODE,
+    ATTR_DEVICE_DISC_TYPE,
+    ATTR_DEVICE_CDDB_ID,
+    ATTR_DEVICE_SUBTITLE_SHIFT,
+    ATTR_DEVICE_OSD_POSITION,
+    ATTR_PLAYBACK_TRACK_NAME,
+    ATTR_PLAYBACK_TRACK_ALBUM,
+    ATTR_PLAYBACK_TRACK_PERFORMER,
+    ATTR_PLAYBACK_TRACK,
+    ATTR_PLAYBACK_TRACK_TOTAL,
+    ATTR_PLAYBACK_CHAPTER,
+    ATTR_PLAYBACK_CHAPTER_TOTAL,
+    ATTR_PLAYBACK_TRACK_ELAPSED_TIME,
+    ATTR_PLAYBACK_TRACK_REMAINING_TIME,
+    ATTR_PLAYBACK_TRACK_DURATION,
+    ATTR_PLAYBACK_CHAPTER_ELAPSED_TIME,
+    ATTR_PLAYBACK_CHAPTER_REMAINING_TIME,
+    ATTR_PLAYBACK_CHAPTER_DURATION,
+    ATTR_PLAYBACK_TOTAL_ELAPSED_TIME,
+    ATTR_PLAYBACK_TOTAL_REMAINING_TIME,
+    ATTR_PLAYBACK_TOTAL_DURATION,
+    ATTR_PLAYBACK_AUDIO_TYPE,
+    ATTR_PLAYBACK_SUBTITLE_TYPE,
+    ATTR_PLAYBACK_ASPECT_RATIO,
+    ATTR_PLAYBACK_REPEAT_MODE,
+    ATTR_PLAYBACK_VIDEO_3D_STATUS,
+    ATTR_PLAYBACK_VIDEO_HDR_STATUS,
+    ATTR_PLAYBACK_MEDIA_FILE_FORMAT,
+    ATTR_PLAYBACK_MEDIA_FILE_NAME,
+)
 from .musicbrainz import async_musicbrainz_get_info, MusicBrainzInfo
 
 _LOGGER = logging.getLogger(__name__)
+
+# Initialize MusicBrainz at module level
+musicbrainzngs.set_useragent(
+    "Python HA OppoUDP Integration",
+    "0.1.20",
+    "(https://github.com/simbaja/ha_oppoudp)"
+)
 
 PARALLEL_UPDATES = 0
 
@@ -58,11 +93,43 @@ def strfdelta(tdelta, fmt):
 class OppoUdpMediaPlayer(OppoUdpEntity, MediaPlayerEntity):
     """Representation of an Oppo UDP media player."""
 
+    # Mapping of disc types to media types
+    DISC_TYPE_TO_MEDIA_TYPE = {
+        DiscType.BLURAY: MediaType.VIDEO,
+        DiscType.UHD_BLURAY: MediaType.VIDEO,
+        DiscType.DVD_VIDEO: MediaType.VIDEO,
+        DiscType.VCD2: MediaType.VIDEO,
+        DiscType.SVCD: MediaType.VIDEO,
+        DiscType.DVD_AUDIO: MediaType.MUSIC,
+        DiscType.SACD: MediaType.MUSIC,
+        DiscType.CDDA: MediaType.MUSIC,
+    }
+
+    # Mapping of disc types to friendly names
+    DISC_TYPE_NAMES = {
+        DiscType.BLURAY: "Blu-ray Disc",
+        DiscType.UHD_BLURAY: "UHD Blu-ray Disc",
+        DiscType.DVD_VIDEO: "DVD",
+        DiscType.VCD2: "Video CD",
+        DiscType.SVCD: "Super Video CD",
+        DiscType.NONE: "No Disc",
+    }
+
+    # Mapping of Oppo repeat modes to HA repeat modes
+    REPEAT_MODE_MAPPING = {
+        OppoRepeatMode.REPEAT_ALL: RepeatMode.ALL,
+        OppoRepeatMode.REPEAT_TITLE: RepeatMode.ONE,
+        OppoRepeatMode.REPEAT_CHAPTER: RepeatMode.ONE,
+        OppoRepeatMode.REPEAT_ONE: RepeatMode.ONE,
+        OppoRepeatMode.SHUFFLE: RepeatMode.OFF,
+        OppoRepeatMode.RANDOM: RepeatMode.OFF,
+        OppoRepeatMode.OFF: RepeatMode.OFF,
+    }
+
     def __init__(self, host, name, identifier, manager, **kwargs):
         """Initialize the Oppo UDP media player."""
         super().__init__(host, name, identifier, manager, **kwargs)
-        musicbrainzngs.set_useragent("Python HA OppoUDP Integration","0.1.11","(https://github.com/simbaja/ha_oppoudp)")
-        self._musicbrainz_info = None
+        self._musicbrainz_info: Optional[MusicBrainzInfo] = None
 
     @property
     def musicbrainz_info(self) -> MusicBrainzInfo:
@@ -80,31 +147,44 @@ class OppoUdpMediaPlayer(OppoUdpEntity, MediaPlayerEntity):
 
     async def _on_disc_id_changed(self, device: OppoDevice):
         """Handle when the disc id changes"""
-        self._musicbrainz_info = await async_musicbrainz_get_info(device.cddb_id)
-        pass
+        if device.cddb_id:
+            self._musicbrainz_info = await async_musicbrainz_get_info(device.cddb_id)
+        else:
+            self._musicbrainz_info = None
+
+    def _get_musicbrainz_fallback(self, oppo_value: Optional[str], mb_value: Optional[str]) -> Optional[str]:
+        """Get value from MusicBrainz if Oppo value is missing or incomplete."""
+        if oppo_value and not oppo_value.endswith("*"):
+            return oppo_value
+        if self.musicbrainz_info and mb_value:
+            return mb_value
+        return oppo_value
 
     @property
-    def state(self):
+    def state(self) -> Optional[MediaPlayerState]:
         """Return the state of the device."""
-        if not self.available:
+        if not self.available or not self.device:
             return None
-        if self.device is None:
-            return None
+        
         if self.device.power_status == PowerStatus.DISCONNECTED:
             return None
+        
         if self.device.power_status in [PowerStatus.OFF, PowerStatus.UNKNOWN]:
             return MediaPlayerState.OFF
+        
         if self.playback_status:
             state = self.playback_status
             if state == PlayStatus.OFF:
-                return MediaPlayerState.OFF        
+                return MediaPlayerState.OFF
             if state in [PlayStatus.SETUP, PlayStatus.HOME_MENU, PlayStatus.MEDIA_CENTER]:
                 return MediaPlayerState.IDLE
             if state in [PlayStatus.PLAY, PlayStatus.DISC_MENU]:
                 return MediaPlayerState.PLAYING
-            if state in [PlayStatus.PAUSE, PlayStatus.SLOW_FORWARD, PlayStatus.SLOW_REVERSE, PlayStatus.FAST_FORWARD, PlayStatus.FAST_REVERSE]:
+            if state in [PlayStatus.PAUSE, PlayStatus.SLOW_FORWARD, PlayStatus.SLOW_REVERSE, 
+                        PlayStatus.FAST_FORWARD, PlayStatus.FAST_REVERSE]:
                 return MediaPlayerState.PAUSED
             return MediaPlayerState.STANDBY
+        
         return None
 
     @property
@@ -140,107 +220,103 @@ class OppoUdpMediaPlayer(OppoUdpEntity, MediaPlayerEntity):
         return None        
 
     @property
-    def media_content_type(self):
+    def media_content_type(self) -> Optional[str]:
         """Content type of current playing media."""
-
         if self.device:
-            #map disc types to media type, assume video if none
-            return {
-                DiscType.BLURAY: MediaType.VIDEO,
-                DiscType.UHD_BLURAY: MediaType.VIDEO,
-                DiscType.DVD_VIDEO: MediaType.VIDEO,
-                DiscType.VCD2: MediaType.VIDEO,
-                DiscType.SVCD: MediaType.VIDEO,
-                DiscType.DVD_AUDIO: MediaType.MUSIC,
-                DiscType.SACD: MediaType.MUSIC,
-                DiscType.CDDA: MediaType.MUSIC,
-            }.get(self.device.disc_type, MediaType.VIDEO)
+            return self.DISC_TYPE_TO_MEDIA_TYPE.get(self.device.disc_type, MediaType.VIDEO)
         return None
 
     @property
-    def media_duration(self):            
+    def media_duration(self) -> Optional[float]:
         """Duration of current playing media in seconds."""
-        if self.media_content_type == MediaType.MUSIC:
-            return self.playback_info.track_duration.total_seconds()
-        if self.media_content_type == MediaType.VIDEO:
-            return self.playback_info.total_duration.total_seconds()
+        if not self.playback_info:
+            return None
+        
+        try:
+            if self.media_content_type == MediaType.MUSIC:
+                return self.playback_info.track_duration.total_seconds()
+            if self.media_content_type == MediaType.VIDEO:
+                return self.playback_info.total_duration.total_seconds()
+        except (AttributeError, TypeError) as err:
+            _LOGGER.debug(f"Could not get media duration: {err}")
+        
         return None
 
     @property
-    def media_position(self):
+    def media_position(self) -> Optional[float]:
         """Position of current playing media in seconds."""
-        if self.media_content_type == MediaType.MUSIC:
-            return self.playback_info.track_elapsed_time.total_seconds()
-        if self.media_content_type == MediaType.VIDEO:
-            return self.playback_info.total_elapsed_time.total_seconds()
+        if not self.playback_info:
+            return None
+        
+        try:
+            if self.media_content_type == MediaType.MUSIC:
+                return self.playback_info.track_elapsed_time.total_seconds()
+            if self.media_content_type == MediaType.VIDEO:
+                return self.playback_info.total_elapsed_time.total_seconds()
+        except (AttributeError, TypeError) as err:
+            _LOGGER.debug(f"Could not get media position: {err}")
+        
         return None
 
     @property
     def media_position_updated_at(self):
         """Last valid time of media position."""
-        if self.state in (STATE_PLAYING, STATE_PAUSED):
+        if self.state in (MediaPlayerState.PLAYING, MediaPlayerState.PAUSED):
             return dt_util.utcnow()
         return None
 
     @property
-    def media_title(self):
+    def media_title(self) -> Optional[str]:
         """Title of current playing media."""
-        if self.media_content_type == MediaType.MUSIC:
+        if not self.device:
+            return None
+        
+        if self.media_content_type == MediaType.MUSIC and self.playback_info:
             track_name = self.playback_info.track_name
-            if (not track_name or track_name.endswith("*")) and self.musicbrainz_info and self.musicbrainz_info.track_titles:
-                mb_track_name = self.musicbrainz_info.track_titles.get(self.media_track, None)
-                if mb_track_name:
-                    return mb_track_name
-            return track_name    
-        if self.device:
-            if self.playback_info.media_file_name:
-                return self.playback_info.media_file_name
-            else:
-                return {
-                    DiscType.BLURAY: "Blu-ray Disc",
-                    DiscType.UHD_BLURAY: "UHD Blu-ray Disc",
-                    DiscType.DVD_VIDEO: "DVD",
-                    DiscType.VCD2: "Video CD",
-                    DiscType.SVCD: "Super Video CD",
-                    DiscType.NONE: "No Disc"
-                }.get(self.device.disc_type, None)
-        return None
+            # Try to get better name from MusicBrainz if available
+            if (not track_name or track_name.endswith("*")) and self.musicbrainz_info:
+                if self.musicbrainz_info.track_titles and self.media_track:
+                    mb_track_name = self.musicbrainz_info.track_titles.get(self.media_track)
+                    if mb_track_name:
+                        return mb_track_name
+            return track_name
+        
+        # For video content
+        if self.playback_info and self.playback_info.media_file_name:
+            return self.playback_info.media_file_name
+        
+        # Return disc type name as fallback
+        return self.DISC_TYPE_NAMES.get(self.device.disc_type)
 
     @property
-    def media_artist(self):
+    def media_artist(self) -> Optional[str]:
         """Artist of current playing media, music track only."""
-        if self.media_content_type == MediaType.MUSIC:
-            artist = self.playback_info.track_performer
-            if (not artist or artist.endswith("*")) and self.musicbrainz_info and self.musicbrainz_info.artist:
-                artist = self.musicbrainz_info.artist
-            return artist
+        if self.media_content_type == MediaType.MUSIC and self.playback_info:
+            mb_artist = self.musicbrainz_info.artist if self.musicbrainz_info else None
+            return self._get_musicbrainz_fallback(self.playback_info.track_performer, mb_artist)
         return None
 
     @property
-    def media_album_name(self):
+    def media_album_name(self) -> Optional[str]:
         """Album name of current playing media, music track only."""
-        if self.media_content_type == MediaType.MUSIC:
-            album = self.playback_info.track_performer
-            if (not album or album.endswith("*")) and self.musicbrainz_info and self.musicbrainz_info.title:
-                album = self.musicbrainz_info.title
-            return album
+        if self.media_content_type == MediaType.MUSIC and self.playback_info:
+            mb_title = self.musicbrainz_info.title if self.musicbrainz_info else None
+            return self._get_musicbrainz_fallback(self.playback_info.track_album, mb_title)
         return None
 
     @property
-    def media_album_artist(self):
+    def media_album_artist(self) -> Optional[str]:
         """Album artist of current playing media, music track only."""
-        if self.media_content_type == MediaType.MUSIC:
-            artist = self.playback_info.track_performer
-            if (not artist or artist.endswith("*")) and self.musicbrainz_info and self.musicbrainz_info.artist:
-                artist = self.musicbrainz_info.artist
-            return artist   
+        if self.media_content_type == MediaType.MUSIC and self.playback_info:
+            mb_artist = self.musicbrainz_info.artist if self.musicbrainz_info else None
+            return self._get_musicbrainz_fallback(self.playback_info.track_performer, mb_artist)
         return None
 
     @property
-    def media_track(self):
+    def media_track(self) -> Optional[int]:
         """Track number of current playing media, music track only."""
-        if self.media_content_type == MediaType.MUSIC:        
-            return self.playback_info.track        
+        if self.media_content_type == MediaType.MUSIC and self.playback_info:
+            return self.playback_info.track
         return None
 
     @property
@@ -276,18 +352,10 @@ class OppoUdpMediaPlayer(OppoUdpEntity, MediaPlayerEntity):
         return None
 
     @property
-    def repeat(self):
+    def repeat(self) -> Optional[RepeatMode]:
         """Return current repeat mode."""
         if self.playback_info:
-            return {
-                OppoRepeatMode.REPEAT_ALL: RepeatMode.ALL,
-                OppoRepeatMode.REPEAT_TITLE: RepeatMode.ONE,
-                OppoRepeatMode.REPEAT_CHAPTER: RepeatMode.ONE,
-                OppoRepeatMode.REPEAT_ONE: RepeatMode.ONE,
-                OppoRepeatMode.SHUFFLE: RepeatMode.OFF,
-                OppoRepeatMode.RANDOM: RepeatMode.OFF,
-                OppoRepeatMode.OFF: RepeatMode.OFF
-            }.get(self.playback_info.repeat_mode, RepeatMode.OFF)
+            return self.REPEAT_MODE_MAPPING.get(self.playback_info.repeat_mode, RepeatMode.OFF)
         return None
 
     @property
@@ -359,92 +427,201 @@ class OppoUdpMediaPlayer(OppoUdpEntity, MediaPlayerEntity):
 
         return attrs
 
-    async def async_turn_on(self):
+    async def async_turn_on(self) -> None:
         """Turn the media player on."""
-        await self.device.async_send_command(OppoRemoteCode.PON)
+        if not self.device:
+            _LOGGER.warning("Cannot turn on: device not available")
+            return
+        try:
+            await self.device.async_send_command(OppoRemoteCode.PON)
+        except Exception as err:
+            _LOGGER.error(f"Failed to turn on device: {err}")
+            raise
 
-    async def async_turn_off(self):
+    async def async_turn_off(self) -> None:
         """Turn the media player off."""
-        await self.device.async_send_command(OppoRemoteCode.POF)
+        if not self.device:
+            _LOGGER.warning("Cannot turn off: device not available")
+            return
+        try:
+            await self.device.async_send_command(OppoRemoteCode.POF)
+        except Exception as err:
+            _LOGGER.error(f"Failed to turn off device: {err}")
+            raise
 
-    async def async_mute_volume(self, mute):
+    async def async_mute_volume(self, mute: bool) -> None:
         """Mute the volume."""
-        await self.device.async_send_command(OppoRemoteCode.MUT)      
+        if not self.device:
+            _LOGGER.warning("Cannot mute volume: device not available")
+            return
+        
+        try:
+            # Only toggle if needed
+            if mute != self.is_volume_muted:
+                await self.device.async_send_command(OppoRemoteCode.MUT)
+        except Exception as err:
+            _LOGGER.error(f"Failed to mute volume: {err}")
+            raise      
 
-    async def async_set_volume_level(self, volume):
+    async def async_set_volume_level(self, volume: float) -> None:
         """Set volume level, range 0..1."""
-        await self.device.async_set_volume(int(volume * 100.0))
+        if not self.device:
+            _LOGGER.warning("Cannot set volume: device not available")
+            return
+        
+        try:
+            volume_percent = max(0, min(100, int(volume * 100.0)))
+            await self.device.async_set_volume(volume_percent)
+        except Exception as err:
+            _LOGGER.error(f"Failed to set volume level: {err}")
+            raise
 
-    async def async_select_source(self, source):
+    async def async_select_source(self, source: str) -> None:
         """Select input source."""
-        await self.device.async_set_input_source(SetInputSource[source.replace(" ","_").upper()])
+        if not self.device:
+            _LOGGER.warning("Cannot select source: device not available")
+            return
+        
+        try:
+            source_key = source.replace(" ", "_").upper()
+            source_enum = SetInputSource[source_key]
+            await self.device.async_set_input_source(source_enum)
+        except KeyError:
+            _LOGGER.error(f"Invalid source: {source}")
+        except Exception as err:
+            _LOGGER.error(f"Failed to select source: {err}")
+            raise
 
-    async def async_media_play(self):
+    async def async_media_play(self) -> None:
         """Play media."""
-        if self.device:
+        if not self.device:
+            return
+        try:
             await self.device.async_send_command(OppoRemoteCode.PLA)
+        except Exception as err:
+            _LOGGER.error(f"Failed to play media: {err}")
+            raise
 
-    async def async_media_stop(self):
+    async def async_media_stop(self) -> None:
         """Stop the media player."""
-        if self.device:
+        if not self.device:
+            return
+        try:
             await self.device.async_send_command(OppoRemoteCode.STP)
+        except Exception as err:
+            _LOGGER.error(f"Failed to stop media: {err}")
+            raise
 
-    async def async_media_pause(self):
+    async def async_media_pause(self) -> None:
         """Pause the media player."""
-        if self.device:
+        if not self.device:
+            return
+        try:
             await self.device.async_send_command(OppoRemoteCode.PAU)
-            
-    async def async_media_pop_up_menu(self):
-        """send pop up menu command."""
-        if self.device:
+        except Exception as err:
+            _LOGGER.error(f"Failed to pause media: {err}")
+            raise
+
+    async def async_media_pop_up_menu(self) -> None:
+        """Send pop up menu command."""
+        if not self.device:
+            return
+        try:
             await self.device.async_send_command(OppoRemoteCode.MNU)
+        except Exception as err:
+            _LOGGER.error(f"Failed to open menu: {err}")
+            raise
 
-    async def async_media_next_track(self):
+    async def async_media_next_track(self) -> None:
         """Send next track command."""
-        if self.device:
+        if not self.device:
+            return
+        try:
             await self.device.async_send_command(OppoRemoteCode.NXT)
+        except Exception as err:
+            _LOGGER.error(f"Failed to skip to next track: {err}")
+            raise
 
-    async def async_media_previous_track(self):
+    async def async_media_previous_track(self) -> None:
         """Send previous track command."""
-        if self.device:
+        if not self.device:
+            return
+        try:
             await self.device.async_send_command(OppoRemoteCode.PRE)
+        except Exception as err:
+            _LOGGER.error(f"Failed to skip to previous track: {err}")
+            raise
 
-    async def async_media_seek(self, position):
+    async def async_media_seek(self, position: float) -> None:
         """Send seek command."""
-        if self.device:
-            seek_type = SetSearchMode.CHAPTER if self.media_content_type == MediaType.MUSIC else SetSearchMode.TITLE
+        if not self.device:
+            return
+        
+        try:
+            # TITLE for music tracks, CHAPTER for video chapters
+            seek_type = SetSearchMode.TITLE if self.media_content_type == MediaType.MUSIC else SetSearchMode.CHAPTER
             seek_position = timedelta(seconds=position)
             await self.device.async_set_position(seek_type, seek_position)
+        except Exception as err:
+            _LOGGER.error(f"Failed to seek to position {position}: {err}")
+            raise
 
-    async def async_volume_up(self):
+    async def async_volume_up(self) -> None:
         """Turn volume up for media player."""
-        if self.device:
+        if not self.device:
+            return
+        try:
             await self.device.async_send_command(OppoRemoteCode.VUP)
+        except Exception as err:
+            _LOGGER.error(f"Failed to increase volume: {err}")
+            raise
 
-    async def async_volume_down(self):
+    async def async_volume_down(self) -> None:
         """Turn volume down for media player."""
-        if self.device:
+        if not self.device:
+            return
+        try:
             await self.device.async_send_command(OppoRemoteCode.VDN)
+        except Exception as err:
+            _LOGGER.error(f"Failed to decrease volume: {err}")
+            raise
 
-    async def async_set_repeat(self, repeat):
+    async def async_set_repeat(self, repeat: RepeatMode) -> None:
         """Set repeat mode."""
-        one_mode = SetRepeatMode.TRACK
-        if self.device:
-            if self.media_content_type == MediaType.VIDEO:
-                one_mode = SetRepeatMode.CHAPTER
-            
-            if RepeatMode == Repeatmode.ONE:
-                await self.device.async_set_repeat_mode(one_mode)
-            elif RepeatMode == RepeatMode.ALL:
+        if not self.device:
+            return
+        
+        try:
+            if repeat == RepeatMode.ONE:
+                # Use TRACK for music, CHAPTER for video
+                mode = SetRepeatMode.TRACK if self.media_content_type == MediaType.MUSIC else SetRepeatMode.CHAPTER
+                await self.device.async_set_repeat_mode(mode)
+            elif repeat == RepeatMode.ALL:
                 await self.device.async_set_repeat_mode(SetRepeatMode.ALL)
             else:
                 await self.device.async_set_repeat_mode(SetRepeatMode.OFF)
+        except Exception as err:
+            _LOGGER.error(f"Failed to set repeat mode to {repeat}: {err}")
+            raise
 
-    async def async_set_shuffle(self, shuffle):
-        """Enable/disable shuffle mode."""
-        if self.device:
-            if self.media_content_type == MediaType.MUSIC:
-                if shuffle:
-                    await self.device.async_set_repeat_mode(SetRepeatMode.RANDOM)
-                else:
-                    await self.device.async_set_repeat_mode(SetRepeatMode.OFF)
+    async def async_set_shuffle(self, shuffle: bool) -> None:
+        """Enable/disable shuffle mode.
+        
+        Note: Shuffle is only supported for music content.
+        """
+        if not self.device:
+            return
+        
+        # Shuffle only works for music content
+        if self.media_content_type != MediaType.MUSIC:
+            _LOGGER.warning("Shuffle is only supported for music content")
+            return
+        
+        try:
+            if shuffle:
+                await self.device.async_set_repeat_mode(SetRepeatMode.RANDOM)
+            else:
+                await self.device.async_set_repeat_mode(SetRepeatMode.OFF)
+        except Exception as err:
+            _LOGGER.error(f"Failed to set shuffle mode: {err}")
+            raise

@@ -87,5 +87,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             result = await client.test_connection()
             if not result:
                 raise HaCannotConnect
-        except:
-            raise HaCannotConnect
+        except HaCannotConnect:
+            raise
+        except Exception as err:
+            _LOGGER.error(f"Connection test failed: {err}")
+            raise HaCannotConnect from err
